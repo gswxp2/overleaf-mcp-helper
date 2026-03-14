@@ -1,0 +1,55 @@
+{
+  "name": "overleaf-mcp-helper-extension",
+  "displayName": "Overleaf MCP Helper",
+  "description": "Bridges VSCode virtual file systems (Overleaf, Remote SSH, etc.) to AI assistants via a local HTTP API",
+  "version": "1.0.0",
+  "publisher": "overleaf-mcp-helper",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onFileSystem:overleaf-workshop",
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "overleafMcpHelper.start",
+        "title": "Overleaf MCP Helper: Start Server"
+      },
+      {
+        "command": "overleafMcpHelper.stop",
+        "title": "Overleaf MCP Helper: Stop Server"
+      }
+    ],
+    "configuration": {
+      "title": "Overleaf MCP Helper",
+      "properties": {
+        "overleafMcpHelper.port": {
+          "type": "number",
+          "default": 23119,
+          "description": "Port for the local HTTP API server"
+        },
+        "overleafMcpHelper.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto-start the bridge server when a virtual filesystem workspace is detected"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.3.0"
+  }
+}

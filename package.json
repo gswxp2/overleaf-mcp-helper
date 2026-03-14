@@ -1,0 +1,28 @@
+{
+  "name": "overleaf-mcp-helper",
+  "version": "1.0.0",
+  "description": "An MCP server + VSCode extension that lets AI assistants read, edit, and manage Overleaf projects through the Model Context Protocol",
+  "private": true,
+  "scripts": {
+    "install:ext": "cd extension && npm install",
+    "install:mcp": "cd mcp-server && npm install",
+    "install:all": "npm run install:ext && npm run install:mcp",
+    "build:ext": "cd extension && npm run compile",
+    "package:ext": "cd extension && npm run package",
+    "start:mcp": "cd mcp-server && node index.mjs"
+  },
+  "keywords": [
+    "overleaf",
+    "mcp",
+    "latex",
+    "ai",
+    "vscode",
+    "model-context-protocol"
+  ],
+  "author": "",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": ""
+  }
+}
