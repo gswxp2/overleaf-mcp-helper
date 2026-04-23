@@ -3,6 +3,7 @@ import * as http from 'http';
 
 let server: http.Server | undefined;
 let outputChannel: vscode.OutputChannel;
+let inCompile = false;
 
 export function activate(context: vscode.ExtensionContext) {
   outputChannel = vscode.window.createOutputChannel('Overleaf MCP Helper');
@@ -105,7 +106,7 @@ async function startServer(context: vscode.ExtensionContext) {
       if (pathname === '/health') {
         jsonResponse(res, 200, {
           status: 'ok',
-          version: '1.0.0',
+          version: '1.1.0',
           workspace: wsName,
           scheme: wsScheme,
           port: actualPort,
@@ -161,6 +162,24 @@ async function startServer(context: vscode.ExtensionContext) {
         }
 
         textResponse(res, text);
+      }
+
+      // ---- Read file (binary) ----
+      // GET /ws/read_binary?path=<relative-path>
+      // Returns raw bytes with Content-Type application/octet-stream.
+      // Used for binary assets such as the compiled output.pdf.
+      else if (pathname === '/ws/read_binary') {
+        const relPath = url.searchParams.get('path') || '';
+        if (!relPath) { jsonResponse(res, 400, { error: 'Missing path parameter' }); return; }
+        const uri = resolveWsPath(relPath);
+        outputChannel.appendLine(`read_binary: ${relPath} -> ${uri.toString()}`);
+        const data = await vscode.workspace.fs.readFile(uri);
+        outputChannel.appendLine(`  read_binary OK, ${data.byteLength} bytes`);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(data.byteLength),
+        });
+        res.end(Buffer.from(data));
       }
 
       // ---- Stat file ----
@@ -292,6 +311,102 @@ async function startServer(context: vscode.ExtensionContext) {
         jsonResponse(res, 200, tree);
       }
 
+      // ---- Compile ----
+      // POST /ws/compile  body: { timeout?: number }
+      // Triggers the Overleaf Workshop compile command and waits for
+      // <outputFolder>/output.pdf to be written (mtime advanced past the
+      // baseline captured at request time). Returns when the compile
+      // completes or the timeout elapses.
+      else if (pathname === '/ws/compile' && req.method === 'POST') {
+        if (inCompile) {
+          jsonResponse(res, 409, {
+            error: 'Compile already in progress (another /ws/compile request is in flight)',
+          });
+          return;
+        }
+        inCompile = true;
+        const startTime = Date.now();
+        try {
+          const body = await readBody(req);
+          const opts = body ? JSON.parse(body) : {};
+          const timeoutMs = typeof opts.timeout === 'number' ? opts.timeout : 60000;
+
+          const owConfig = vscode.workspace.getConfiguration('overleaf-workshop');
+          const outputFolder = owConfig.get<string>('compileOutputFolderName', '.output') || '.output';
+          const root = getWsRoot();
+          const pdfUri = vscode.Uri.joinPath(root.uri, outputFolder, 'output.pdf');
+          const logUri = vscode.Uri.joinPath(root.uri, outputFolder, 'output.log');
+          const outputFolderRel = `/${outputFolder}`;
+
+          let baselineMtime = 0;
+          try {
+            const stat = await vscode.workspace.fs.stat(pdfUri);
+            baselineMtime = stat.mtime;
+          } catch { /* no prior PDF */ }
+
+          outputChannel.appendLine(
+            `compile: outputFolder=${outputFolder}, baselineMtime=${baselineMtime}, timeout=${timeoutMs}ms`
+          );
+
+          // Fire the compile command. It returns before the async chain
+          // inside Overleaf Workshop finishes, so we do not await it.
+          Promise.resolve(
+            vscode.commands.executeCommand('overleaf-workshop.compileManager.compile')
+          ).then(
+            () => outputChannel.appendLine('  compile command dispatched'),
+            (err: any) => outputChannel.appendLine(`  compile command dispatch error: ${err?.message}`)
+          );
+
+          // Poll for output.pdf mtime to advance past the baseline.
+          const pollInterval = 500;
+          const deadline = startTime + timeoutMs;
+          let success = false;
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, pollInterval));
+            try {
+              const stat = await vscode.workspace.fs.stat(pdfUri);
+              if (stat.mtime > baselineMtime) {
+                success = true;
+                break;
+              }
+            } catch { /* PDF not written yet */ }
+          }
+
+          const durationMs = Date.now() - startTime;
+          let logExists = false;
+          try {
+            await vscode.workspace.fs.stat(logUri);
+            logExists = true;
+          } catch { /* no log */ }
+
+          if (!success) {
+            outputChannel.appendLine(`  compile did not produce output.pdf within ${timeoutMs}ms`);
+            jsonResponse(res, 504, {
+              error: 'Compile timed out or produced no output.pdf update',
+              durationMs,
+              timeoutMs,
+              outputFolder: outputFolderRel,
+              logPath: logExists ? `${outputFolderRel}/output.log` : null,
+            });
+            return;
+          }
+
+          outputChannel.appendLine(`  compile OK, durationMs=${durationMs}`);
+          jsonResponse(res, 200, {
+            success: true,
+            durationMs,
+            outputFolder: outputFolderRel,
+            pdfPath: `${outputFolderRel}/output.pdf`,
+            logPath: logExists ? `${outputFolderRel}/output.log` : null,
+          });
+        } catch (err: any) {
+          outputChannel.appendLine(`  compile error: ${err.message}`);
+          jsonResponse(res, 500, { error: err.message });
+        } finally {
+          inCompile = false;
+        }
+      }
+
       else {
         jsonResponse(res, 404, {
           error: 'Not found',
@@ -300,12 +415,14 @@ async function startServer(context: vscode.ExtensionContext) {
             'GET  /workspaces',
             'GET  /ws/ls?path=',
             'GET  /ws/read?path=',
+            'GET  /ws/read_binary?path=',
             'GET  /ws/stat?path=',
-            'POST /ws/write   {path, content}',
-            'POST /ws/delete  {path}',
-            'POST /ws/rename  {oldPath, newPath}',
+            'POST /ws/write    {path, content}',
+            'POST /ws/delete   {path}',
+            'POST /ws/rename   {oldPath, newPath}',
             'GET  /ws/find?pattern=',
             'GET  /ws/tree?depth=N',
+            'POST /ws/compile  {timeout?}',
           ],
         });
       }
@@ -328,7 +445,7 @@ async function startServer(context: vscode.ExtensionContext) {
         });
       });
       server = httpServer;
-      outputChannel.appendLine(`Overleaf MCP Helper v1.0.0 on http://127.0.0.1:${actualPort} (workspace: ${wsName}, scheme: ${wsScheme})`);
+      outputChannel.appendLine(`Overleaf MCP Helper v1.1.0 on http://127.0.0.1:${actualPort} (workspace: ${wsName}, scheme: ${wsScheme})`);
       vscode.window.showInformationMessage(`Overleaf MCP Helper: port ${actualPort} (${wsName})`);
       context.subscriptions.push({ dispose: stopServer });
       return;

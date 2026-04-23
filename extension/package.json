@@ -2,7 +2,7 @@
   "name": "overleaf-mcp-helper-extension",
   "displayName": "Overleaf MCP Helper",
   "description": "Bridges VSCode virtual file systems (Overleaf, Remote SSH, etc.) to AI assistants via a local HTTP API",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "overleaf-mcp-helper",
   "engines": {
     "vscode": "^1.85.0"

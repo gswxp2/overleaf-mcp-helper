@@ -16,6 +16,8 @@
 - 📁 **Rename / Move** files within the project
 - 🔍 **Search** across all project files with regex
 - 📊 **Parse LaTeX logs** — extract errors, warnings, and bad boxes from compile output
+- ⚙️ **Trigger compiles** — kick off the Overleaf Workshop compile command and wait for the PDF to land
+- 📑 **Fetch the compiled PDF** — download `output.pdf` to a local temp file Claude can `Read`
 - 🌳 **Tree view** of the project structure
 - 🔄 **Auto-retry** with connection recovery on network failures
 
@@ -33,16 +35,19 @@
 │                                                         │
 │  Tools: edit_file · create_file · delete_file           │
 │         rename_file · read_file · search_in_project     │
-│         get_compile_log · tree · list_files             │
+│         get_compile_log · compile · get_compiled_pdf    │
+│         tree · list_files                               │
 └──────────────────────┬──────────────────────────────────┘
                        │ HTTP (localhost:23119)
                        ▼
 ┌─────────────────────────────────────────────────────────┐
 │          VSCode Extension (HTTP Bridge)                  │
 │                                                         │
-│  Exposes vscode.workspace.fs via REST API               │
-│  Endpoints: /ws/read · /ws/write · /ws/delete           │
-│             /ws/rename · /ws/ls · /ws/stat · /ws/tree   │
+│  Exposes vscode.workspace.fs via REST API, plus         │
+│  the Overleaf Workshop compile command                  │
+│  Endpoints: /ws/read · /ws/read_binary · /ws/write      │
+│             /ws/delete · /ws/rename · /ws/ls · /ws/stat │
+│             /ws/tree · /ws/compile                      │
 └──────────────────────┬──────────────────────────────────┘
                        │ VSCode VFS API
                        ▼
@@ -139,6 +144,12 @@ That's it! Your AI assistant can now interact with your Overleaf project. 🎉
 | Tool | Description |
 |------|-------------|
 | `get_compile_log` | Parse `.log` file — extract errors, warnings, bad boxes |
+| `compile` | Trigger a LaTeX compile via the Overleaf Workshop extension and wait for `output.pdf` to be written |
+| `get_compiled_pdf` | Download the compiled PDF to a local temp file (returns a path `Read` can open) |
+
+### Compile workflow
+
+The `compile` tool calls Overleaf Workshop's `overleaf-workshop.compileManager.compile` command and then polls `<outputFolder>/output.pdf` (default `.output/output.pdf`) for an `mtime` advance before returning. After a successful compile, `get_compile_log` parses the freshly written log and `get_compiled_pdf` materializes the PDF on the local filesystem so Claude can read it like any other PDF file. The PDF preview window inside VSCode is unaffected — Overleaf Workshop handles that separately via its own `overleaf-workshop.compileManager.viewPdf` command.
 
 ## ⚙️ Configuration
 

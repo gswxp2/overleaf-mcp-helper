@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Overleaf MCP Helper — MCP Server v1.0.0
+ * Overleaf MCP Helper — MCP Server v1.1.0
  *
  * Connects to the Overleaf MCP Helper VSCode extension's local HTTP server,
  * which provides access to vscode.workspace.fs (including Overleaf
@@ -18,6 +18,8 @@
  *   - rename_file        Rename or move a file
  *   - search_in_project  Regex search across all text files
  *   - get_compile_log    Parse LaTeX compile log for errors/warnings
+ *   - compile            Trigger a LaTeX compile and wait for output.pdf
+ *   - get_compiled_pdf   Download the compiled PDF to a local temp file
  *   - tree               Directory tree view
  */
 
@@ -25,6 +27,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import http from "http";
+import fs from "fs";
+import os from "os";
+import path from "path";
 
 // ============================================================
 // Configuration (environment variables)
@@ -51,6 +56,23 @@ function httpGet(url, timeout = REQUEST_TIMEOUT) {
       res.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf-8");
         resolve({ status: res.statusCode, body });
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(timeout, () => {
+      req.destroy();
+      reject(new Error(`Request timeout after ${timeout}ms`));
+    });
+  });
+}
+
+function httpGetBinary(url, timeout = REQUEST_TIMEOUT) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        resolve({ status: res.statusCode, body: Buffer.concat(chunks) });
       });
     });
     req.on("error", reject);
@@ -152,13 +174,35 @@ async function bridgeGet(path) {
   throw lastErr;
 }
 
-async function bridgePost(path, data) {
+async function bridgePost(path, data, timeoutMs) {
   let lastErr;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       const port = await discoverBridgePort();
-      const { status, body } = await httpPost(`http://127.0.0.1:${port}${path}`, data);
+      const { status, body } = await httpPost(`http://127.0.0.1:${port}${path}`, data, timeoutMs);
       if (status >= 400) throw new Error(`HTTP ${status}: ${body}`);
+      return body;
+    } catch (err) {
+      lastErr = err;
+      if (isRetryableError(err) && attempt < MAX_RETRIES) {
+        discoveredPort = null;
+        await sleep(RETRY_DELAY);
+        continue;
+      }
+      break;
+    }
+  }
+  discoveredPort = null;
+  throw lastErr;
+}
+
+async function bridgeGetBinary(path, timeoutMs) {
+  let lastErr;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const port = await discoverBridgePort();
+      const { status, body } = await httpGetBinary(`http://127.0.0.1:${port}${path}`, timeoutMs);
+      if (status >= 400) throw new Error(`HTTP ${status}: ${body.toString("utf-8")}`);
       return body;
     } catch (err) {
       lastErr = err;
@@ -201,7 +245,7 @@ async function listAllFiles(basePath = "/") {
 
 const server = new McpServer({
   name: "overleaf-mcp-helper",
-  version: "1.0.0",
+  version: "1.1.0",
 });
 
 // --- Tool: list_projects ---
@@ -649,6 +693,82 @@ server.tool(
     } catch (err) {
       return {
         content: [{ type: "text", text: `Error reading compile log: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// --- Tool: compile ---
+server.tool(
+  "compile",
+  "Trigger a LaTeX compile of the currently open Overleaf project via the Overleaf Workshop extension. " +
+  "Blocks until <outputFolder>/output.pdf is written (or the timeout elapses) and returns " +
+  "{ success, durationMs, pdfPath, logPath, outputFolder }. After this returns, use get_compile_log " +
+  "to inspect errors/warnings and get_compiled_pdf to retrieve the PDF bytes locally.",
+  {
+    timeout: z
+      .number()
+      .optional()
+      .describe("Max wait in milliseconds before giving up (default 60000). Self-hosted compiles can be slow on first run."),
+  },
+  async ({ timeout }) => {
+    try {
+      const timeoutMs = typeof timeout === "number" ? timeout : 60000;
+      // Give the HTTP client a bit of headroom past the compile timeout so
+      // the bridge has time to finalize its response.
+      const httpTimeout = timeoutMs + 5000;
+      const raw = await bridgePost("/ws/compile", { timeout: timeoutMs }, httpTimeout);
+      const resp = JSON.parse(raw);
+      return {
+        content: [{ type: "text", text: JSON.stringify(resp, null, 2) }],
+      };
+    } catch (err) {
+      return {
+        content: [{ type: "text", text: `Error compiling: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// --- Tool: get_compiled_pdf ---
+server.tool(
+  "get_compiled_pdf",
+  "Download the compiled PDF from the Overleaf project (default /.output/output.pdf) and save it " +
+  "to a local temp file. Returns { path, size, source } where `path` is a local filesystem path " +
+  "that can be passed to the Read tool. Run `compile` first if the PDF is missing or stale.",
+  {
+    pdf_path: z
+      .string()
+      .optional()
+      .describe("Relative path of the PDF inside the Overleaf project (default: /.output/output.pdf)"),
+  },
+  async ({ pdf_path }) => {
+    const relPath = pdf_path || "/.output/output.pdf";
+    try {
+      // PDFs can be several MB; allow more time than the default GET timeout.
+      const bytes = await bridgeGetBinary(
+        `/ws/read_binary?path=${encodeURIComponent(relPath)}`,
+        30000
+      );
+      const baseName = path.basename(relPath) || "output.pdf";
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "overleaf-pdf-"));
+      const localPath = path.join(tempDir, baseName);
+      fs.writeFileSync(localPath, bytes);
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify(
+            { path: localPath, size: bytes.byteLength, source: relPath },
+            null,
+            2
+          ),
+        }],
+      };
+    } catch (err) {
+      return {
+        content: [{ type: "text", text: `Error reading PDF "${relPath}": ${err.message}` }],
         isError: true,
       };
     }

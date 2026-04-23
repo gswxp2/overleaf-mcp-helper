@@ -1,6 +1,6 @@
 {
   "name": "overleaf-mcp-helper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MCP Server that lets AI assistants read, edit, and manage Overleaf LaTeX projects",
   "main": "index.mjs",
   "type": "module",
